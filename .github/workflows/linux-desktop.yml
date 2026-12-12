@@ -171,6 +171,8 @@ jobs:
         env:
           # 独立调用需要与主打包相同的配置工厂输入。
           DSH_DESKTOP_APP_ID: com.deepseek.harness
+          # v0.3.0 起非 unsigned 构建会要求强制更新策略配置；这里复用主打包的 unsigned 模式。
+          DSH_DESKTOP_UNSIGNED: '1'
           DSH_DESKTOP_TARGET_PLATFORM: linux
           DSH_DESKTOP_TARGET_ARCH: x64
           DSH_DESKTOP_LINUX_TARGETS: rpm
