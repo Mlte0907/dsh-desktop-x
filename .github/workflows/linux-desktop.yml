@@ -199,7 +199,7 @@ jobs:
           DEB=$(find "$ART" -maxdepth 1 -name '*.deb' | head -1)
           [ -n "$DEB" ] || { echo "::error::没有找到 .deb 产物"; exit 1; }
           echo "检查：$DEB"
-          # 用 tar 列表而非 dpkg-deb -c + awk：图标名含空格（"DeepSeek Harness.png"），按列取会被截断。
+          # 用 tar 列表而非 dpkg-deb -c + awk，避免按列取路径时被空格/转义干扰。
           LIST=$(dpkg-deb --fsys-tarfile "$DEB" | tar -t)
           ICONS=$(grep -E '^\./usr/share/icons/hicolor/[0-9]+x[0-9]+/apps/.+\.png$' <<< "$LIST" || true)
           echo "=== 包内图标 ==="; echo "$ICONS"
@@ -245,7 +245,8 @@ jobs:
         run: |
           set -euo pipefail
           ART="${{ env.SRC_DIR }}/${{ env.ART_REL }}"
-          BIN="$ART/linux-unpacked/DeepSeek Harness"
+          # v0.3.0 上游把可执行名固定为 deepseek-harness（无空格）。
+          BIN="$ART/linux-unpacked/deepseek-harness"
           SHARP="$(pwd)/$ART/linux-unpacked/resources/app.asar/dsh/node_modules/sharp"
           UN="$ART/linux-unpacked/resources/app.asar.unpacked"
           [ -f "$BIN" ] || { echo "::error::缺少 linux-unpacked 可执行程序"; exit 1; }
