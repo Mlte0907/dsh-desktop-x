@@ -3,7 +3,7 @@ index dd2f6f80..79148706 100644
 --- a/apps/desktop/package.json
 +++ b/apps/desktop/package.json
 @@ -4,6 +4,7 @@
-   "version": "0.3.0-rc.1",
+   "version": "0.3.0-rc.2",
    "private": true,
    "license": "MIT",
 +  "homepage": "https://github.com/deepseek-ai/deepseek-harness",
