@@ -2,14 +2,14 @@ diff --git a/apps/desktop/package.json b/apps/desktop/package.json
 index dd2f6f80..79148706 100644
 --- a/apps/desktop/package.json
 +++ b/apps/desktop/package.json
-@@ -4,6 +4,7 @@
-   "version": "0.3.0-rc.2",
-   "private": true,
+@@ -6,6 +6,7 @@
    "license": "MIT",
-+  "homepage": "https://github.com/deepseek-ai/deepseek-harness",
    "author": {
      "name": "Hangzhou DeepSeek Artificial Intelligence Co., Ltd."
    },
++  "homepage": "https://github.com/deepseek-ai/deepseek-harness",
+   "type": "module",
+   "main": "lib/main.js",
 diff --git a/apps/desktop/scripts/electron-builder-config.mjs b/apps/desktop/scripts/electron-builder-config.mjs
 index 8061e549..339df4a6 100644
 --- a/apps/desktop/scripts/electron-builder-config.mjs
