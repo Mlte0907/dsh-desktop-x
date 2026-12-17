@@ -93,31 +93,29 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 清理 macos-15-intel 磁盘空间
+      - name: 检查并快速释放 macos-15-intel 磁盘空间
         if: steps.state.outputs.skip == 'false'
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           echo "=== 清理前磁盘状态 ==="
           df -h /
-          ACTIVE_XCODE=$(xcode-select -p | sed 's|/Contents/Developer||')
-          echo "保留当前激活 Xcode: ${ACTIVE_XCODE}"
-          for app in /Applications/Xcode*.app; do
-            [ -e "$app" ] || continue
-            if [ "$app" != "$ACTIVE_XCODE" ]; then
-              echo "移除非激活 Xcode: ${app}"
-              sudo rm -rf "$app" || true
-            fi
-          done
-          xcrun simctl delete all 2>/dev/null || true
-          sudo rm -rf \
-            ~/Library/Android \
-            /usr/local/lib/android \
-            /usr/local/share/dotnet \
-            /usr/local/.ghcup \
-            /Library/Developer/CoreSimulator/Volumes/* \
-            /Library/Developer/CoreSimulator/Images/* 2>/dev/null || true
-          echo "=== 清理后磁盘状态 ==="
-          df -h /
+          AVAIL_GB=$(df -g / | awk 'NR==2 {print $4}')
+          echo "当前可用空间: ${AVAIL_GB} GiB"
+          if [ "${AVAIL_GB:-0}" -lt 30 ]; then
+            echo "可用空间不足 30 GiB，快速清理大目录..."
+            sudo rm -rf \
+              ~/Library/Android \
+              /usr/local/lib/android \
+              /usr/local/share/dotnet \
+              /usr/local/.ghcup \
+              "/Applications/Microsoft Edge.app" \
+              "/Applications/Firefox.app" \
+              "/Applications/Google Chrome.app" \
+              /Users/runner/hostedtoolcache/CodeQL 2>/dev/null || true
+            echo "=== 清理后磁盘状态 ==="
+            df -h /
+          fi
 
       - name: 配置 Node.js 24
         if: steps.state.outputs.skip == 'false'
