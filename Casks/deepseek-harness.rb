@@ -1,6 +1,6 @@
 cask "deepseek-harness" do
   version "0.3.0-rc.3"
-  sha256 :no_check
+  sha256 "0250a4a3bf5e2db2365c803768dc0b47e9a6aa2ea2511c1d89032248193f854b"
 
   url "https://github.com/Mlte0907/dsh-desktop-x/releases/download/dsh-v#{version}/deepseek-harness-#{version}-mac-x64-unsigned.dmg",
       verified: "github.com/Mlte0907/dsh-desktop-x/"
