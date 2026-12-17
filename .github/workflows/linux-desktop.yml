@@ -42,7 +42,7 @@ env:
   UPSTREAM_REPOSITORY: deepseek-ai/deepseek-harness
   # 补丁在本仓库；上游 checkout 到 upstream/。
   PATCH_PATH: patches/dsh-linux-desktop-support.patch
-  SELF_DIR: dsh-linux-desktop
+  SELF_DIR: dsh-desktop-x
   SRC_DIR: upstream
   ART_REL: apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts
 
@@ -80,8 +80,9 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.tag.outputs.tag }}"
-          if [ "$FORCE" != "true" ] && gh release view "$TAG" >/dev/null 2>&1; then
-            echo "已存在 $TAG 的 release，跳过构建"
+          HAS_LINUX=$(gh release view "$TAG" --json assets --jq '[.assets[].name | select(test("\\.(AppImage|deb|rpm)$"))] | length' 2>/dev/null || echo 0)
+          if [ "$FORCE" != "true" ] && [ "${HAS_LINUX:-0}" -gt 0 ]; then
+            echo "已存在 $TAG 的 Linux 产物（${HAS_LINUX} 个），跳过构建"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -347,8 +348,9 @@ jobs:
           else
             gh release create "$TAG" "${ASSETS[@]}" \
               --target "${{ github.ref_name }}" \
-              --title "DeepSeek Harness Desktop (Linux) ${{ steps.tag.outputs.version }}" \
-              --notes "自动跟进上游 ${TAG} 构建的 Linux 包（b2 独立仓库：未改动上游，应用 dsh-linux-desktop 补丁）。AppImage 支持应用内点升级；deb/rpm 是安装器，走系统包管理器安装/升级（软件源见本仓库 Pages：apt/dnf 一条命令升级）。更新源：本仓库 releases/latest/download。"
+              --title "DeepSeek Harness Desktop ${{ steps.tag.outputs.version }}" \
+              --notes "自动跟进上游 ${TAG} 构建的桌面端安装包（Linux: AppImage/deb/rpm；macOS Intel: unsigned DMG）。详见本仓库 README。" \
+              || gh release upload "$TAG" "${ASSETS[@]}" --clobber
           fi
 
       - name: 安装软件源工具

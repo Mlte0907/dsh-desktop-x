@@ -1,0 +1,320 @@
+# macOS Intel (x64) 桌面端独立自动构建流水线：无需 deepseek-harness fork，零补丁直出上游 unsigned DMG。
+# 1. 每 4 小时（或手动）检查上游 deepseek-ai/deepseek-harness 的最新 dsh-v* tag；
+# 2. 在 macos-15-intel runner 上清理预装冗余释放磁盘后，直接 checkout 上游 tag；
+# 3. 使用 Node 24 + tsrs 低内存编译器执行 package:desktop:mac:x64:unsigned 产出 DMG；
+# 4. 挂载 DMG 验证 DeepSeek Harness 主程序与 native/darwin-x64/*.node 均为 x86_64；
+# 5. 幂等上传 .dmg 与 .dmg.sha256 到本仓库对应 Release，并自动更新 Casks/deepseek-harness.rb。
+
+name: macos-intel-desktop
+
+on:
+  schedule:
+    - cron: '35 */4 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '即使 release 已有 macOS Intel 产物也强制重新构建并覆盖'
+        type: boolean
+        default: false
+      tag:
+        description: '可选：指定上游 tag（如 dsh-v0.3.0-rc.3），留空则自动解析最新 dsh-v*'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-intel-desktop
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPOSITORY: deepseek-ai/deepseek-harness
+  SELF_DIR: self
+  SRC_DIR: upstream
+  ART_REL: apps/desktop/.desktop-build/targets/mac-x64/unsigned-artifacts
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    steps:
+      - name: 检出本仓库（用于发布与更新 Cask）
+        uses: actions/checkout@v4
+        with:
+          path: ${{ env.SELF_DIR }}
+          ref: master
+          fetch-depth: 1
+
+      - name: 解析上游 dsh-v* tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          LATEST_TAG=$(git ls-remote --tags --refs "https://github.com/${UPSTREAM_REPOSITORY}.git" \
+            'dsh-v*' | awk '{print $2}' | sed 's|refs/tags/||' | sort -V | tail -1)
+          if [ -z "$LATEST_TAG" ]; then
+            echo "::error::上游还没有 dsh-v* tag"
+            exit 1
+          fi
+          REQUESTED_TAG=$(printf '%s' "$INPUT_TAG" | xargs)
+          if [ -n "$REQUESTED_TAG" ]; then
+            TAG="$REQUESTED_TAG"
+          else
+            TAG="$LATEST_TAG"
+          fi
+          if [ "$TAG" = "$LATEST_TAG" ]; then
+            IS_LATEST=true
+          else
+            IS_LATEST=false
+          fi
+          VERSION="${TAG#dsh-v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "latest_tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+          echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "目标上游 tag：$TAG（版本 $VERSION，是否最新：$IS_LATEST）"
+
+      - name: 检查本仓库是否已包含 macOS Intel 产物
+        id: state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.tag }}"
+          HAS_MAC=$(gh release view "$TAG" --json assets --jq '[.assets[].name | select(test("-mac-x64-unsigned\\.dmg$"))] | length' 2>/dev/null || echo 0)
+          if [ "$FORCE" != "true" ] && [ "${HAS_MAC:-0}" -gt 0 ]; then
+            echo "已存在 $TAG 的 macOS Intel 产物（${HAS_MAC} 个），跳过构建"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 清理 macos-15-intel 磁盘空间
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          echo "=== 清理前磁盘状态 ==="
+          df -h /
+          ACTIVE_XCODE=$(xcode-select -p | sed 's|/Contents/Developer||')
+          echo "保留当前激活 Xcode：$ACTIVE_XCODE"
+          for app in /Applications/Xcode*.app; do
+            [ -e "$app" ] || continue
+            if [ "$app" != "$ACTIVE_XCODE" ]; then
+              echo "移除非激活 Xcode：$app"
+              sudo rm -rf "$app" || true
+            fi
+          done
+          xcrun simctl delete all 2>/dev/null || true
+          sudo rm -rf \
+            ~/Library/Android \
+            /usr/local/lib/android \
+            /usr/local/share/dotnet \
+            /usr/local/.ghcup \
+            /Library/Developer/CoreSimulator/Volumes/* \
+            /Library/Developer/CoreSimulator/Images/* 2>/dev/null || true
+          echo "=== 清理后磁盘状态 ==="
+          df -h /
+
+      - name: 配置 Node.js 24
+        if: steps.state.outputs.skip == 'false'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: 验证 Node 版本
+        if: steps.state.outputs.skip == 'false'
+        run: node -v
+
+      - name: 检出上游 tag（零补丁）
+        if: steps.state.outputs.skip == 'false'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPOSITORY }}
+          ref: ${{ steps.tag.outputs.tag }}
+          path: ${{ env.SRC_DIR }}
+          fetch-depth: 1
+
+      - name: 安装 pnpm 与锁定依赖
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          # 必须先进入含 packageManager 的上游目录再启用 corepack。
+          cd "${{ env.SRC_DIR }}"
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: 工具链预检与编译器选择
+        id: preflight
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          cd "${{ env.SRC_DIR }}"
+          if DSH_TYPESCRIPT_COMPILER=tsrs pnpm exec tsc-compat --version >/dev/null 2>&1; then
+            TS_COMPILER=tsrs
+          else
+            echo "::warning::tsrs 不可用，回退至 typescript6"
+            TS_COMPILER=typescript6
+          fi
+          echo "ts_compiler=$TS_COMPILER" >> "$GITHUB_OUTPUT"
+          echo "选用 TypeScript 编译器：$TS_COMPILER"
+          DSH_TYPESCRIPT_COMPILER="$TS_COMPILER" \
+            pnpm run package:desktop:mac:x64:unsigned -- --check --build-version "${{ steps.tag.outputs.version }}"
+
+      - name: 构建 macOS Intel (x64) Unsigned DMG
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          cd "${{ env.SRC_DIR }}"
+          DSH_TYPESCRIPT_COMPILER="${{ steps.preflight.outputs.ts_compiler }}" \
+          DSH_DESKTOP_MACOS_PACK_CONCURRENCY=2 \
+            pnpm run package:desktop:mac:x64:unsigned -- --build-version "${{ steps.tag.outputs.version }}"
+
+      - name: 失败时上传打包诊断日志
+        if: failure() && steps.state.outputs.skip == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-intel-packaging-logs-${{ github.run_id }}
+          path: ${{ env.SRC_DIR }}/apps/desktop/.desktop-build/packaging-runs/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 校验 DMG、x86_64 原生架构并生成 SHA-256
+        id: verify
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.tag.outputs.version }}"
+          ART_DIR="${GITHUB_WORKSPACE}/${{ env.SRC_DIR }}/${{ env.ART_REL }}"
+          DMG_NAME="deepseek-harness-${VERSION}-mac-x64-unsigned.dmg"
+          DMG_PATH="${ART_DIR}/${DMG_NAME}"
+          SHA_PATH="${DMG_PATH}.sha256"
+
+          if [ ! -s "$DMG_PATH" ]; then
+            echo "::error::未找到非空 DMG 产物：$DMG_PATH"
+            ls -la "$ART_DIR" || true
+            exit 1
+          fi
+
+          (
+            cd "$ART_DIR"
+            shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256"
+          )
+          SHA256=$(awk '{print $1}' "$SHA_PATH")
+          echo "DMG SHA-256: $SHA256"
+
+          MNT=$(mktemp -d "${RUNNER_TEMP}/dsh-dmg-verify.XXXXXX")
+          cleanup() {
+            hdiutil detach "$MNT" -force >/dev/null 2>&1 || true
+            rmdir "$MNT" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG_PATH" >/dev/null
+          APP_PATH="${MNT}/DeepSeek Harness.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::DMG 内未找到 DeepSeek Harness.app"
+            ls -la "$MNT"
+            exit 1
+          fi
+
+          MAIN_BIN="${APP_PATH}/Contents/MacOS/DeepSeek Harness"
+          MAIN_ARCHS=$(lipo -archs "$MAIN_BIN")
+          echo "主程序架构：$MAIN_ARCHS"
+          grep -qw "x86_64" <<< "$MAIN_ARCHS" || { echo "::error::主程序不包含 x86_64"; exit 1; }
+
+          NATIVE_DIR="${APP_PATH}/Contents/Resources/app.asar.unpacked/lib/native/darwin-x64"
+          for addon in shared-texture-hop.node shared-texture-ingress.node frame-forwarding.node; do
+            ADDON_PATH="${NATIVE_DIR}/${addon}"
+            [ -f "$ADDON_PATH" ] || { echo "::error::缺少原生插件：$ADDON_PATH"; exit 1; }
+            ADDON_ARCHS=$(lipo -archs "$ADDON_PATH")
+            echo "${addon} 架构：$ADDON_ARCHS"
+            grep -qw "x86_64" <<< "$ADDON_ARCHS" || { echo "::error::${addon} 不包含 x86_64"; exit 1; }
+          done
+
+          codesign -dv "$APP_PATH" 2>&1
+
+          echo "dmg_name=$DMG_NAME" >> "$GITHUB_OUTPUT"
+          echo "dmg_path=$DMG_PATH" >> "$GITHUB_OUTPUT"
+          echo "sha_path=$SHA_PATH" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: 发布 macOS Intel 产物到本仓库 Release
+        if: steps.state.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.tag }}"
+          ASSETS=("${{ steps.verify.outputs.dmg_path }}" "${{ steps.verify.outputs.sha_path }}")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --target "${{ github.ref_name }}" \
+              --title "DeepSeek Harness Desktop ${{ steps.tag.outputs.version }}" \
+              --notes "自动跟进上游 ${TAG} 构建的桌面端安装包（Linux: AppImage/deb/rpm；macOS Intel: unsigned DMG）。详见本仓库 README。" \
+              || gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          fi
+
+      - name: 更新 Homebrew Cask (Casks/deepseek-harness.rb)
+        if: steps.state.outputs.skip == 'false' && steps.tag.outputs.is_latest == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "${{ env.SELF_DIR }}"
+          mkdir -p Casks
+          VERSION="${{ steps.tag.outputs.version }}"
+          SHA256="${{ steps.verify.outputs.sha256 }}"
+          cat > Casks/deepseek-harness.rb <<EOF
+          cask "deepseek-harness" do
+            version "${VERSION}"
+            sha256 "${SHA256}"
+
+            url "https://github.com/${{ github.repository }}/releases/download/dsh-v#{version}/deepseek-harness-#{version}-mac-x64-unsigned.dmg",
+                verified: "github.com/${{ github.repository }}/"
+            name "DeepSeek Harness"
+            desc "Desktop shell for DeepSeek Harness (Intel macOS unsigned community build)"
+            homepage "https://github.com/deepseek-ai/deepseek-harness"
+
+            depends_on arch: :intel
+            depends_on macos: ">= :big_sur"
+
+            app "DeepSeek Harness.app"
+
+            zap trash: [
+              "~/Library/Application Support/@deepseek-ai/dsh-desktop",
+              "~/Library/Application Support/DeepSeek Harness",
+              "~/Library/Caches/com.deepseek.harness",
+              "~/Library/Caches/com.deepseek.harness.ShipIt",
+              "~/Library/Logs/DeepSeek Harness",
+              "~/Library/Preferences/com.deepseek.harness.plist",
+              "~/Library/Saved Application State/com.deepseek.harness.savedState",
+            ]
+
+            caveats <<~EOS
+              This build is ad-hoc signed (unsigned release). If Gatekeeper blocks first launch, run:
+                xattr -dr com.apple.quarantine "/Applications/DeepSeek Harness.app"
+              Or install with --no-quarantine.
+              In-app auto-update is disabled on unsigned macOS builds; upgrade via:
+                brew upgrade --cask deepseek-harness
+            EOS
+          end
+          EOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet Casks/deepseek-harness.rb && [ -z "$(git status --porcelain Casks/deepseek-harness.rb)" ]; then
+            echo "Cask 无变化，跳过提交"
+            exit 0
+          fi
+          git add Casks/deepseek-harness.rb
+          git commit -m "chore(cask): update deepseek-harness to ${VERSION}"
+          git pull --rebase origin master
+          git push origin HEAD:master

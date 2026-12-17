@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# DeepSeek Harness Linux 桌面端（dsh-linux-desktop, b2 独立仓库）一键安装。
+# DeepSeek Harness Linux 桌面端（dsh-desktop-x, 独立构建仓库）一键安装。
 # 用法（一行，系统级，需要管理员）：
-#   curl -fsSL https://raw.githubusercontent.com/Mlte0907/dsh-linux-desktop/master/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/Mlte0907/dsh-desktop-x/master/install.sh | sudo bash
 # 本脚本只负责：加软件源 + 导入 GPG + 安装 deepseek-harness。升级后续用 apt/dnf。
 set -euo pipefail
 
-BASE="https://Mlte0907.github.io/dsh-linux-desktop"
+BASE="https://Mlte0907.github.io/dsh-desktop-x"
 PKG="deepseek-harness"
 
 if command -v apt-get >/dev/null 2>&1; then
@@ -25,6 +25,6 @@ elif command -v yum >/dev/null 2>&1; then
   yum install -y "$PKG"
   echo "OK: $PKG installed. Upgrade later: sudo yum update"
 else
-  echo "Unsupported package manager. See https://github.com/Mlte0907/dsh-linux-desktop" >&2
+  echo "Unsupported package manager. See https://github.com/Mlte0907/dsh-desktop-x" >&2
   exit 1
 fi
