@@ -1,0 +1,589 @@
+# 签名/公证的 macOS Intel (x64) 构建（先手动 staging，验收后再切 schedule）。
+#
+# 需要的仓库变量：
+#   MACOS_UPDATE_ORIGIN       更新源 origin，例如 https://updates.jinlange.top（不能带路径）
+#   MACOS_UPDATE_RELEASE_ID   固定 32 位小写十六进制 feed ID；不要随版本更换
+#   VPS_FEED_ROOT             VPS 上更新源根目录，例如 /var/www/dsh-desktop-x/updates
+#   VPS_SSH_PORT              SSH 端口，可选，默认 22
+#   MACOS_APP_ID              可选，默认沿用 com.deepseek.harness
+#
+# 需要的 Secrets：
+#   MACOS_DEVELOPER_ID_P12 / MACOS_DEVELOPER_ID_P12_PASSWORD
+#   MACOS_SIGNING_IDENTITY（去掉 "Developer ID Application: " 前缀）/ MACOS_TEAM_ID
+#   APPLE_NOTARY_KEY_P8 / APPLE_NOTARY_KEY_ID / APPLE_NOTARY_ISSUER（二选一公证方式）
+#     或 APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID
+#   VPS_SSH_HOST / VPS_SSH_USER / VPS_SSH_PRIVATE_KEY / VPS_KNOWN_HOSTS
+#
+# 说明：现有 unsigned workflow 保持默认；本 workflow 初始只有 workflow_dispatch。
+# 工作流结构见 docs/macos-signed-auto-update.md。
+
+name: macos-intel-signed-desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '可选：指定上游 tag（如 dsh-v0.3.0-rc.4），留空则解析最新 dsh-v*'
+        type: string
+        default: ''
+      build_version:
+        description: '可选：测试用构建版本；与 tag 版本不同时不能发布 GitHub Release'
+        type: string
+        default: ''
+      feed_release_id:
+        description: '可选：staging 更新 feed 的 32 位小写 hex；留空用仓库变量 MACOS_UPDATE_RELEASE_ID'
+        type: string
+        default: ''
+      deploy_feed:
+        description: '构建后把更新源部署到 VPS；先用单独 staging feed ID 验证'
+        type: boolean
+        default: false
+      publish_release:
+        description: '把签名 DMG 上传到 GitHub Release（已验收后才启用）'
+        type: boolean
+        default: false
+      force:
+        description: '即使 Release 已有同名签名 DMG 也强制重建'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: macos-intel-signed-desktop
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPOSITORY: deepseek-ai/deepseek-harness
+  SELF_DIR: self
+  SRC_DIR: upstream
+  ART_REL: apps/desktop/.desktop-build/targets/mac-x64/artifacts
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 360
+    outputs:
+      skip: ${{ steps.state.outputs.skip }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.build_version }}
+      feed_origin: ${{ steps.meta.outputs.feed_origin }}
+      feed_release_id: ${{ steps.meta.outputs.feed_release_id }}
+    env:
+      FEED_ORIGIN: ${{ vars.MACOS_UPDATE_ORIGIN }}
+      FEED_RELEASE_ID: ${{ inputs.feed_release_id || vars.MACOS_UPDATE_RELEASE_ID }}
+      APP_ID: ${{ vars.MACOS_APP_ID || 'com.deepseek.harness' }}
+      DSH_DESKTOP_UPDATE_CHANNEL: stable
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+        with:
+          path: ${{ env.SELF_DIR }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: 解析上游 tag、构建版本并校验更新源变量
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_BUILD_VERSION: ${{ inputs.build_version }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          FEED_ORIGIN: ${{ env.FEED_ORIGIN }}
+          FEED_RELEASE_ID: ${{ env.FEED_RELEASE_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FEED_ORIGIN:-}" ]; then
+            echo "::error::仓库变量 MACOS_UPDATE_ORIGIN 未设置（例如 https://updates.jinlange.top）"
+            exit 1
+          fi
+          if [[ ! "$FEED_ORIGIN" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+            echo "::error::MACOS_UPDATE_ORIGIN 必须是不带路径的 HTTPS origin"
+            exit 1
+          fi
+          if ! [[ "${FEED_RELEASE_ID:-}" =~ ^[a-f0-9]{32}$ ]]; then
+            echo "::error::更新 feed release ID 必须是 32 位小写十六进制；设置仓库变量 MACOS_UPDATE_RELEASE_ID 或使用输入 feed_release_id"
+            exit 1
+          fi
+          LATEST_TAG=$(git ls-remote --tags --refs "https://github.com/${UPSTREAM_REPOSITORY}.git" \
+            'dsh-v*' | awk '{print $2}' | sed 's|refs/tags/||' | sort -V | tail -1)
+          if [ -z "$LATEST_TAG" ]; then
+            echo "::error::上游还没有 dsh-v* tag"
+            exit 1
+          fi
+          REQUESTED_TAG=$(printf '%s' "$INPUT_TAG" | xargs)
+          if [ -n "$REQUESTED_TAG" ]; then TAG="$REQUESTED_TAG"; else TAG="$LATEST_TAG"; fi
+          if [[ ! "$TAG" =~ ^dsh-v[0-9] ]]; then
+            echo "::error::上游 tag 必须形如 dsh-v<version>: $TAG"
+            exit 1
+          fi
+          VERSION="${TAG#dsh-v}"
+          BUILD_VERSION="${INPUT_BUILD_VERSION:-$VERSION}"
+          if [ "$PUBLISH_RELEASE" = "true" ] && [ "$BUILD_VERSION" != "$VERSION" ]; then
+            echo "::error::发布 GitHub Release 时构建版本必须等于上游 tag 版本（$VERSION），当前为 $BUILD_VERSION"
+            exit 1
+          fi
+          if [ "$PUBLISH_RELEASE" = "true" ] && [ "${GITHUB_REF_NAME:-}" != "master" ]; then
+            echo "::error::publish_release 只能在 master 上使用；当前 ref 为 ${GITHUB_REF_NAME:-unknown}"
+            exit 1
+          fi
+          if ! [[ "$BUILD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "::error::构建版本不是合法 semver: $BUILD_VERSION"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "upstream_version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_version=$BUILD_VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_latest=$([ "$TAG" = "$LATEST_TAG" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "feed_origin=$FEED_ORIGIN" >> "$GITHUB_OUTPUT"
+          echo "feed_release_id=$FEED_RELEASE_ID" >> "$GITHUB_OUTPUT"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "BUILD_VERSION=$BUILD_VERSION" >> "$GITHUB_ENV"
+          echo "目标上游 tag: $TAG；构建版本: $BUILD_VERSION；更新源: $FEED_ORIGIN/dsh-desk/$FEED_RELEASE_ID/feeds/mac-x64/"
+
+      - name: 检查 Release 是否已有该版本的签名 DMG
+        id: state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
+          HAS_SIGNED=$(printf '%s\n' "$ASSETS" | grep -Fxc "deepseek-harness-${BUILD_VERSION}-mac-x64.dmg" || true)
+          if [ "$FORCE" != "true" ] && [ "${HAS_SIGNED:-0}" -gt 0 ]; then
+            echo "已存在 ${TAG} 的签名 DMG，跳过构建"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 检查并快速释放 macos-15-intel 磁盘空间
+        if: steps.state.outputs.skip == 'false'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          echo "=== 清理前磁盘状态 ==="
+          df -h /
+          AVAIL_GB=$(df -g / | awk 'NR==2 {print $4}')
+          echo "当前可用空间: ${AVAIL_GB} GiB"
+          if [ "${AVAIL_GB:-0}" -lt 30 ]; then
+            echo "可用空间不足 30 GiB，快速清理大目录..."
+            sudo rm -rf \
+              ~/Library/Android \
+              /usr/local/lib/android \
+              /usr/local/share/dotnet \
+              /usr/local/.ghcup \
+              "/Applications/Microsoft Edge.app" \
+              "/Applications/Firefox.app" \
+              "/Applications/Google Chrome.app" \
+              /Users/runner/hostedtoolcache/CodeQL 2>/dev/null || true
+            echo "=== 清理后磁盘状态 ==="
+            df -h /
+          fi
+
+      - name: 配置 Node.js 24
+        if: steps.state.outputs.skip == 'false'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: 验证 Node 版本
+        if: steps.state.outputs.skip == 'false'
+        run: node -v
+
+      - name: 检出上游 tag（零补丁）
+        if: steps.state.outputs.skip == 'false'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPOSITORY }}
+          ref: ${{ steps.meta.outputs.tag }}
+          path: ${{ env.SRC_DIR }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: 安装 pnpm 与锁定依赖
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          cd "${{ env.SRC_DIR }}"
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: 生成临时签名/更新配置
+        if: steps.state.outputs.skip == 'false'
+        env:
+          MACOS_DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          FEED_ORIGIN: ${{ env.FEED_ORIGIN }}
+          FEED_RELEASE_ID: ${{ env.FEED_RELEASE_ID }}
+          APP_ID: ${{ env.APP_ID }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const env = process.env;
+          const required = (name) => {
+            const value = env[name];
+            if (!value || !String(value).trim()) throw new Error(`missing required secret ${name}`);
+            return String(value).trim();
+          };
+          const optional = (name) => (env[name] || '').trim();
+          const appRoot = join(env.GITHUB_WORKSPACE, env.SRC_DIR, 'apps', 'desktop');
+          if (!existsSync(appRoot)) throw new Error(`upstream desktop directory missing: ${appRoot}`);
+
+          const secretDir = join(env.RUNNER_TEMP, 'dsh-macos-signing');
+          mkdirSync(secretDir, { recursive: true, mode: 0o700 });
+          const p12Path = join(secretDir, 'developer-id.p12');
+          const p12 = required('MACOS_DEVELOPER_ID_P12').replace(/\s+/g, '');
+          const p12Bytes = Buffer.from(p12, 'base64');
+          if (p12Bytes.length < 100) throw new Error('MACOS_DEVELOPER_ID_P12 does not decode to a valid PKCS#12 file');
+          writeFileSync(p12Path, p12Bytes, { mode: 0o600 });
+
+          const identity = required('MACOS_SIGNING_IDENTITY');
+          if (identity.startsWith('Developer ID Application:')) {
+            throw new Error('MACOS_SIGNING_IDENTITY must omit the "Developer ID Application:" prefix');
+          }
+          const teamId = required('MACOS_TEAM_ID');
+          if (!/^[A-Z0-9]{10}$/.test(teamId)) throw new Error('MACOS_TEAM_ID must be 10 uppercase letters/digits');
+          const appId = optional('APP_ID') || 'com.deepseek.harness';
+          if (!/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(appId)) throw new Error('invalid MACOS_APP_ID');
+          const origin = required('FEED_ORIGIN');
+          if (!/^https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(origin)) throw new Error('invalid FEED_ORIGIN');
+          const releaseId = required('FEED_RELEASE_ID');
+          if (!/^[a-f0-9]{32}$/.test(releaseId)) throw new Error('invalid FEED_RELEASE_ID');
+
+          const entries = {
+            DSH_DESKTOP_APP_ID: appId,
+            DSH_DESKTOP_AUTO_UPDATE_ENV: 'test',
+            DOWNLOAD_TEST_ORIGIN: origin,
+            DOWNLOAD_TEST_RELEASE_ID: releaseId,
+            DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN: origin,
+            DSH_DESKTOP_MANDATORY_UPDATE_CONFIG: JSON.stringify({ allowedAuthOrigins: [origin] }),
+            DSH_DESKTOP_MACOS_SIGNING_IDENTITY: identity,
+            DSH_DESKTOP_MACOS_TEAM_ID: teamId,
+            CSC_LINK: p12Path,
+            CSC_KEY_PASSWORD: required('MACOS_DEVELOPER_ID_P12_PASSWORD'),
+            DSH_DESKTOP_MACOS_PACK_CONCURRENCY: '2',
+            DSH_DESKTOP_MACOS_ZIP_COMPRESSION_LEVEL: '3',
+          };
+
+          const apiKeyParts = ['APPLE_NOTARY_KEY_P8', 'APPLE_NOTARY_KEY_ID', 'APPLE_NOTARY_ISSUER'].map(optional);
+          const apiKeyPresent = apiKeyParts.map(Boolean);
+          if (apiKeyPresent.some(Boolean)) {
+            if (!apiKeyPresent.every(Boolean)) {
+              throw new Error('APPLE_NOTARY_KEY_P8, APPLE_NOTARY_KEY_ID, APPLE_NOTARY_ISSUER must be set together');
+            }
+            const p8Path = join(secretDir, 'AuthKey.p8');
+            const p8Raw = apiKeyParts[0];
+            const p8Bytes = p8Raw.includes('-----BEGIN')
+              ? Buffer.from(p8Raw, 'utf8')
+              : Buffer.from(p8Raw.replace(/\s+/g, ''), 'base64');
+            if (p8Bytes.length < 100) throw new Error('APPLE_NOTARY_KEY_P8 does not decode to a valid key');
+            writeFileSync(p8Path, p8Bytes, { mode: 0o600 });
+            entries.APPLE_API_KEY = p8Path;
+            entries.APPLE_API_KEY_ID = apiKeyParts[1];
+            entries.APPLE_API_ISSUER = apiKeyParts[2];
+          } else {
+            const appleId = optional('APPLE_ID');
+            const applePassword = optional('APPLE_APP_SPECIFIC_PASSWORD');
+            if (!appleId || !applePassword) {
+              throw new Error('no notarization credentials: set APPLE_NOTARY_KEY_P8/ID/ISSUER or APPLE_ID/APPLE_APP_SPECIFIC_PASSWORD');
+            }
+            entries.APPLE_ID = appleId;
+            entries.APPLE_APP_SPECIFIC_PASSWORD = applePassword;
+            entries.APPLE_TEAM_ID = optional('APPLE_TEAM_ID') || teamId;
+            if (!/^[A-Z0-9]{10}$/.test(entries.APPLE_TEAM_ID)) {
+              throw new Error('APPLE_TEAM_ID must be 10 uppercase letters/digits');
+            }
+          }
+
+          const quote = (name, value) => {
+            if (/[\r\n]/.test(value)) throw new Error(`${name} cannot contain newlines`);
+            if (!value.includes("'")) return `'${value}'`;
+            if (!value.includes('"') && !value.includes('\\')) return `"${value}"`;
+            throw new Error(`${name} contains characters that cannot be encoded in .env.macos`);
+          };
+          const lines = Object.entries(entries).map(([name, value]) => `${name}=${quote(name, value)}`);
+          writeFileSync(join(appRoot, '.env.macos'), `${lines.join('\n')}\n`, { mode: 0o600 });
+          console.log(`wrote ${Object.keys(entries).length} settings to ${join(appRoot, '.env.macos')}`);
+          NODE
+
+      - name: 工具链预检与打包配置检查（签名/公证）
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          cd "${{ env.SRC_DIR }}"
+          if DSH_TYPESCRIPT_COMPILER=tsrs pnpm exec tsc-compat --version >/dev/null 2>&1; then
+            TS_COMPILER=tsrs
+          else
+            echo "::warning::tsrs 不可用，回退至 typescript6"
+            TS_COMPILER=typescript6
+          fi
+          echo "TS_COMPILER=$TS_COMPILER" >> "$GITHUB_ENV"
+          echo "选用的 TypeScript 编译器: ${TS_COMPILER}"
+          DSH_TYPESCRIPT_COMPILER="$TS_COMPILER" \
+            pnpm run package:desktop:mac:x64 -- --check --build-version "$BUILD_VERSION"
+
+      - name: 构建并暂存已公证的 Computer Use helper
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          cd "${{ env.SRC_DIR }}"
+          if ! node -e "process.exit(require('./packages/bundle/web-app/package.json').optionalDependencies?.['@deepseek-ai/dsh-cua-macos'] || require('./apps/cli/package.json').dependencies?.['@deepseek-ai/dsh-cua-bundle'] ? 0 : 1)"; then
+            echo 'This source does not ship Computer Use in Desktop; no helper is staged.'
+            exit 0
+          fi
+          if [[ ! -f scripts/cua-helper/package.ts ]]; then
+            echo '::warning::This source ships Computer Use but predates helper packaging; Computer Use cannot prepare its helper in this package.'
+            exit 0
+          fi
+          mkdir -p dist
+          pnpm exec tsx scripts/cua-helper/package.ts --out dist/cua-helper
+          mkdir -p dist/cua-helper/extracted
+          tar -xzf dist/cua-helper/cua-helper.tgz -C dist/cua-helper/extracted
+          pnpm exec tsx scripts/cua-helper/stage.ts --from dist/cua-helper/extracted
+
+      - name: 构建签名公证的 macOS Intel 安装包
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          cd "${{ env.SRC_DIR }}"
+          DSH_TYPESCRIPT_COMPILER="$TS_COMPILER" \
+            pnpm run package:desktop:mac:x64 -- --build-version "$BUILD_VERSION"
+
+      - name: 失败时上传打包诊断日志
+        if: failure() && steps.state.outputs.skip == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-signed-packaging-logs-${{ github.run_id }}
+          path: ${{ env.SRC_DIR }}/apps/desktop/.desktop-build/packaging-runs/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 校验签名、公证、更新配置与 CUA helper
+        if: steps.state.outputs.skip == 'false'
+        env:
+          EXPECTED_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          ART_DIR="$GITHUB_WORKSPACE/$SRC_DIR/$ART_REL"
+          DMG_NAME="deepseek-harness-${BUILD_VERSION}-mac-x64.dmg"
+          ZIP_NAME="deepseek-harness-${BUILD_VERSION}-mac-x64.zip"
+          DMG_PATH="$ART_DIR/$DMG_NAME"
+          ZIP_PATH="$ART_DIR/$ZIP_NAME"
+          YAML_PATH="$ART_DIR/stable-mac.yml"
+          for f in "$DMG_PATH" "$ZIP_PATH" "$YAML_PATH"; do
+            [ -s "$f" ] || { echo "::error::missing signed artifact: $f"; ls -la "$ART_DIR" || true; exit 1; }
+          done
+          (cd "$ART_DIR" && shasum -a 256 "$DMG_NAME" > "$DMG_NAME.sha256")
+
+          VERIFY_TMP="$(mktemp -d "$RUNNER_TEMP/dsh-signed-verify.XXXXXX")"
+          MNT="$VERIFY_TMP/mnt"
+          mkdir -p "$MNT"
+          cleanup() {
+            hdiutil detach "$MNT" -force >/dev/null 2>&1 || true
+            case "$VERIFY_TMP" in "$RUNNER_TEMP"/dsh-signed-verify.*) rm -rf "$VERIFY_TMP" ;; esac
+          }
+          trap cleanup EXIT
+
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG_PATH" >/dev/null
+          APP_PATH="$MNT/DeepSeek Harness.app"
+          [ -d "$APP_PATH" ] || { echo "::error::DMG 内未找到 DeepSeek Harness.app"; ls -la "$MNT"; exit 1; }
+
+          APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
+          APP_BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Contents/Info.plist")"
+          echo "app version: $APP_VERSION; bundle id: $APP_BUNDLE_ID"
+          [ "$APP_VERSION" = "$BUILD_VERSION" ] || { echo "::error::app version $APP_VERSION != build version $BUILD_VERSION"; exit 1; }
+          [ "$APP_BUNDLE_ID" = "$APP_ID" ] || { echo "::error::app bundle id $APP_BUNDLE_ID != expected $APP_ID"; exit 1; }
+
+          MAIN_BIN="$APP_PATH/Contents/MacOS/DeepSeek Harness"
+          MAIN_ARCHS="$(lipo -archs "$MAIN_BIN")"
+          echo "main archs: $MAIN_ARCHS"
+          grep -qw x86_64 <<< "$MAIN_ARCHS" || { echo "::error::main binary is not x86_64"; exit 1; }
+          NATIVE_DIR="$APP_PATH/Contents/Resources/app.asar.unpacked/lib/native/darwin-x64"
+          for addon in shared-texture-hop.node shared-texture-ingress.node frame-forwarding.node; do
+            ADDON_PATH="$NATIVE_DIR/$addon"
+            [ -f "$ADDON_PATH" ] || { echo "::error::missing native addon: $ADDON_PATH"; exit 1; }
+            ADDON_ARCHS="$(lipo -archs "$ADDON_PATH")"
+            echo "$addon archs: $ADDON_ARCHS"
+            grep -qw x86_64 <<< "$ADDON_ARCHS" || { echo "::error::$addon is not x86_64"; exit 1; }
+          done
+
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          CODESIGN_INFO="$(codesign -dv --verbose=4 "$APP_PATH" 2>&1)"
+          printf '%s\n' "$CODESIGN_INFO"
+          printf '%s\n' "$CODESIGN_INFO" | grep -F 'Authority=Developer ID Application:' >/dev/null
+          printf '%s\n' "$CODESIGN_INFO" | grep -F "TeamIdentifier=${EXPECTED_TEAM_ID}" >/dev/null
+          xcrun stapler validate "$DMG_PATH"
+          spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_PATH"
+
+          mkdir -p "$VERIFY_TMP/unzipped"
+          unzip -q "$ZIP_PATH" -d "$VERIFY_TMP/unzipped"
+          ZIP_APP="$(find "$VERIFY_TMP/unzipped" -maxdepth 2 -name 'DeepSeek Harness.app' -print -quit)"
+          [ -n "$ZIP_APP" ] || { echo "::error::update ZIP has no DeepSeek Harness.app"; find "$VERIFY_TMP/unzipped" -maxdepth 2 -print; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$ZIP_APP"
+          xcrun stapler validate "$ZIP_APP"
+          spctl --assess --type execute --verbose=4 "$ZIP_APP"
+
+          EXPECTED_FEED_URL="${FEED_ORIGIN}/dsh-desk/${FEED_RELEASE_ID}/feeds/mac-x64/"
+          node "$GITHUB_WORKSPACE/$SELF_DIR/scripts/macos-signed-artifacts.cjs" check-app-update "$APP_PATH" "$EXPECTED_FEED_URL" "$GITHUB_WORKSPACE/$SRC_DIR"
+          node "$GITHUB_WORKSPACE/$SELF_DIR/scripts/macos-signed-artifacts.cjs" check-app-update "$ZIP_APP" "$EXPECTED_FEED_URL" "$GITHUB_WORKSPACE/$SRC_DIR"
+
+          if (cd "$GITHUB_WORKSPACE/$SRC_DIR" && node -e "process.exit(require('./packages/bundle/web-app/package.json').optionalDependencies?.['@deepseek-ai/dsh-cua-macos'] || require('./apps/cli/package.json').dependencies?.['@deepseek-ai/dsh-cua-bundle'] ? 0 : 1)"); then
+            HELPER_CURRENT="$(find "$APP_PATH/Contents/Resources" -path '*/dsh-cua-macos/native/bin/darwin-x64/current.json' -print -quit)"
+            [ -n "$HELPER_CURRENT" ] || { echo "::error::signed app is missing the x64 Computer Use helper"; exit 1; }
+            HELPER_BUNDLE="$(node -e "console.log(JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).bundle)" "$HELPER_CURRENT")"
+            HELPER_APP="$(dirname "$HELPER_CURRENT")/$HELPER_BUNDLE/DSH Computer Use.app"
+            [ -x "$HELPER_APP/Contents/MacOS/dsh-cua-native" ] || { echo "::error::CUA helper executable missing: $HELPER_APP"; exit 1; }
+            codesign --verify --deep --strict --verbose=2 "$HELPER_APP"
+            echo "CUA helper present: $HELPER_CURRENT"
+          fi
+          echo "signed artifacts verified"
+
+      - name: 准备更新 feed 与 Release 资产
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          ART_DIR="$GITHUB_WORKSPACE/$SRC_DIR/$ART_REL"
+          DMG_NAME="deepseek-harness-${BUILD_VERSION}-mac-x64.dmg"
+          DMG_PATH="$ART_DIR/$DMG_NAME"
+          ZIP_PATH="$ART_DIR/deepseek-harness-${BUILD_VERSION}-mac-x64.zip"
+          YAML_PATH="$ART_DIR/stable-mac.yml"
+          [ -s "$DMG_PATH" ] && [ -s "$DMG_PATH.sha256" ] && [ -s "$ZIP_PATH" ] && [ -s "$YAML_PATH" ]
+          EXPECTED_FEED_URL="${FEED_ORIGIN}/dsh-desk/${FEED_RELEASE_ID}/feeds/mac-x64/"
+          FEED_DIR="$RUNNER_TEMP/dsh-signed-feed"
+          RELEASE_DIR="$RUNNER_TEMP/dsh-signed-release"
+          mkdir -p "$FEED_DIR" "$RELEASE_DIR"
+          node "$GITHUB_WORKSPACE/$SELF_DIR/scripts/macos-signed-artifacts.cjs" prepare-feed "$ART_DIR" "$FEED_DIR" "$BUILD_VERSION" "$EXPECTED_FEED_URL" "$GITHUB_WORKSPACE/$SRC_DIR"
+          cp "$DMG_PATH" "$DMG_PATH.sha256" "$RELEASE_DIR/"
+          echo "prepared feed and release directories"
+
+      - name: 上传签名 DMG 与 SHA-256 构建产物
+        if: steps.state.outputs.skip == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-signed-release-${{ github.run_id }}
+          path: ${{ runner.temp }}/dsh-signed-release/*
+          retention-days: 14
+
+      - name: 上传更新 feed 构建产物
+        if: steps.state.outputs.skip == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-signed-feed-${{ github.run_id }}
+          path: ${{ runner.temp }}/dsh-signed-feed/*
+          retention-days: 14
+
+      - name: 清理临时签名材料
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "${GITHUB_WORKSPACE}/${SRC_DIR}/apps/desktop/.env.macos"
+          if [ -n "${RUNNER_TEMP:-}" ] && [ -d "${RUNNER_TEMP}/dsh-macos-signing" ]; then
+            rm -rf "${RUNNER_TEMP}/dsh-macos-signing"
+          fi
+
+  deploy-feed:
+    needs: build
+    if: needs.build.outputs.skip == 'false' && inputs.deploy_feed == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FEED_ORIGIN: ${{ needs.build.outputs.feed_origin }}
+      FEED_RELEASE_ID: ${{ needs.build.outputs.feed_release_id }}
+      VPS_FEED_ROOT: ${{ vars.VPS_FEED_ROOT }}
+      VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
+      VPS_SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
+      VPS_SSH_USER: ${{ secrets.VPS_SSH_USER }}
+      VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+      VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+    steps:
+      - name: 校验 VPS 部署配置
+        run: |
+          set -euo pipefail
+          [ -n "${FEED_ORIGIN:-}" ] || { echo "::error::missing feed origin"; exit 1; }
+          [ -n "${VPS_FEED_ROOT:-}" ] || { echo "::error::仓库变量 VPS_FEED_ROOT 未设置"; exit 1; }
+          [[ "$VPS_FEED_ROOT" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "::error::VPS_FEED_ROOT 必须是不含空格的绝对路径"; exit 1; }
+          [[ "$VPS_SSH_HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "::error::VPS_SSH_HOST 未设置或格式无效"; exit 1; }
+          [[ "$VPS_SSH_USER" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::VPS_SSH_USER 未设置或格式无效"; exit 1; }
+          [[ "$VPS_SSH_PORT" =~ ^[0-9]+$ ]] || { echo "::error::VPS_SSH_PORT 必须是端口号"; exit 1; }
+          [ -n "${VPS_SSH_PRIVATE_KEY:-}" ] || { echo "::error::缺少 VPS_SSH_PRIVATE_KEY"; exit 1; }
+          [ -n "${VPS_KNOWN_HOSTS:-}" ] || { echo "::error::缺少 VPS_KNOWN_HOSTS"; exit 1; }
+          [[ "$FEED_RELEASE_ID" =~ ^[a-f0-9]{32}$ ]] || { echo "::error::feed release ID 无效"; exit 1; }
+
+      - name: 下载更新 feed 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-signed-feed-${{ github.run_id }}
+          path: feed
+
+      - name: 部署到 VPS（先二进制，最后原子替换清单）
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > "$HOME/.ssh/dsh_deploy_key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/dsh_known_hosts"
+          chmod 600 "$HOME/.ssh/dsh_deploy_key" "$HOME/.ssh/dsh_known_hosts"
+          SSH_OPTS=(-i "$HOME/.ssh/dsh_deploy_key" -p "$VPS_SSH_PORT" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/dsh_known_hosts")
+          TARGET_DIR="${VPS_FEED_ROOT%/}/dsh-desk/${FEED_RELEASE_ID}/feeds/mac-x64"
+          ssh "${SSH_OPTS[@]}" "$VPS_SSH_USER@$VPS_SSH_HOST" "mkdir -p '$TARGET_DIR'"
+          rsync -az --chmod=F644,D755 -e "ssh ${SSH_OPTS[*]}" --exclude='*.yml' --exclude='*.tmp' feed/ "$VPS_SSH_USER@$VPS_SSH_HOST:$TARGET_DIR/"
+          rsync -az --chmod=F644 -e "ssh ${SSH_OPTS[*]}" feed/stable-mac.yml "$VPS_SSH_USER@$VPS_SSH_HOST:$TARGET_DIR/stable-mac.yml.tmp"
+          ssh "${SSH_OPTS[@]}" "$VPS_SSH_USER@$VPS_SSH_HOST" "mv -f '$TARGET_DIR/stable-mac.yml.tmp' '$TARGET_DIR/stable-mac.yml'"
+          echo "deployed feed to $FEED_ORIGIN/dsh-desk/$FEED_RELEASE_ID/feeds/mac-x64/"
+
+      - name: 清理 SSH 私钥
+        if: always()
+        run: |
+          rm -f "$HOME/.ssh/dsh_deploy_key" "$HOME/.ssh/dsh_known_hosts"
+
+  publish-release:
+    needs: build
+    if: needs.build.outputs.skip == 'false' && inputs.publish_release == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: 下载签名 DMG 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-signed-release-${{ github.run_id }}
+          path: release-assets
+
+      - name: 上传签名 DMG 与 SHA-256 到 GitHub Release
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.build.outputs.tag }}"
+          VERSION="${{ needs.build.outputs.version }}"
+          DMG="deepseek-harness-${VERSION}-mac-x64.dmg"
+          cd release-assets
+          [ -s "$DMG" ] || { echo "::error::missing $DMG"; exit 1; }
+          ACTUAL="$(sha256sum "$DMG" | awk '{print $1}')"
+          EXPECTED="$(awk '{print $1}' "${DMG}.sha256")"
+          [ "$ACTUAL" = "$EXPECTED" ] || { echo "::error::SHA-256 mismatch"; exit 1; }
+          ASSETS=("$DMG" "${DMG}.sha256")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --target master \
+              --title "DeepSeek Harness Desktop $VERSION" \
+              --notes "自动跟进上游 $TAG 构建的桌面端安装包（Linux + macOS Intel 签名/公证 DMG）。更新源由 VPS 提供。" \
+              || gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          fi
