@@ -70,11 +70,11 @@ jobs:
             IS_LATEST=false
           fi
           VERSION="${TAG#dsh-v}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "latest_tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
-          echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "目标上游 tag：$TAG（版本 $VERSION，是否最新：$IS_LATEST）"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "latest_tag=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_latest=${IS_LATEST}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "目标上游 tag: ${TAG} (version=${VERSION}, is_latest=${IS_LATEST})"
 
       - name: 检查本仓库是否已包含 macOS Intel 产物
         id: state
@@ -87,7 +87,7 @@ jobs:
           TAG="${{ steps.tag.outputs.tag }}"
           HAS_MAC=$(gh release view "$TAG" --json assets --jq '[.assets[].name | select(test("-mac-x64-unsigned\\.dmg$"))] | length' 2>/dev/null || echo 0)
           if [ "$FORCE" != "true" ] && [ "${HAS_MAC:-0}" -gt 0 ]; then
-            echo "已存在 $TAG 的 macOS Intel 产物（${HAS_MAC} 个），跳过构建"
+            echo "已存在 ${TAG} 的 macOS Intel 产物 (${HAS_MAC} 个)，跳过构建"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -100,11 +100,11 @@ jobs:
           echo "=== 清理前磁盘状态 ==="
           df -h /
           ACTIVE_XCODE=$(xcode-select -p | sed 's|/Contents/Developer||')
-          echo "保留当前激活 Xcode：$ACTIVE_XCODE"
+          echo "保留当前激活 Xcode: ${ACTIVE_XCODE}"
           for app in /Applications/Xcode*.app; do
             [ -e "$app" ] || continue
             if [ "$app" != "$ACTIVE_XCODE" ]; then
-              echo "移除非激活 Xcode：$app"
+              echo "移除非激活 Xcode: ${app}"
               sudo rm -rf "$app" || true
             fi
           done
@@ -160,7 +160,7 @@ jobs:
             TS_COMPILER=typescript6
           fi
           echo "ts_compiler=$TS_COMPILER" >> "$GITHUB_OUTPUT"
-          echo "选用 TypeScript 编译器：$TS_COMPILER"
+          echo "选用的 TypeScript 编译器: ${TS_COMPILER}"
           DSH_TYPESCRIPT_COMPILER="$TS_COMPILER" \
             pnpm run package:desktop:mac:x64:unsigned -- --check --build-version "${{ steps.tag.outputs.version }}"
 
@@ -195,7 +195,7 @@ jobs:
           SHA_PATH="${DMG_PATH}.sha256"
 
           if [ ! -s "$DMG_PATH" ]; then
-            echo "::error::未找到非空 DMG 产物：$DMG_PATH"
+            echo "::error::未找到非空 DMG 产物: ${DMG_PATH}"
             ls -la "$ART_DIR" || true
             exit 1
           fi
@@ -224,15 +224,15 @@ jobs:
 
           MAIN_BIN="${APP_PATH}/Contents/MacOS/DeepSeek Harness"
           MAIN_ARCHS=$(lipo -archs "$MAIN_BIN")
-          echo "主程序架构：$MAIN_ARCHS"
+          echo "主程序架构: ${MAIN_ARCHS}"
           grep -qw "x86_64" <<< "$MAIN_ARCHS" || { echo "::error::主程序不包含 x86_64"; exit 1; }
 
           NATIVE_DIR="${APP_PATH}/Contents/Resources/app.asar.unpacked/lib/native/darwin-x64"
           for addon in shared-texture-hop.node shared-texture-ingress.node frame-forwarding.node; do
             ADDON_PATH="${NATIVE_DIR}/${addon}"
-            [ -f "$ADDON_PATH" ] || { echo "::error::缺少原生插件：$ADDON_PATH"; exit 1; }
+            [ -f "$ADDON_PATH" ] || { echo "::error::缺少原生插件: ${ADDON_PATH}"; exit 1; }
             ADDON_ARCHS=$(lipo -archs "$ADDON_PATH")
-            echo "${addon} 架构：$ADDON_ARCHS"
+            echo "${addon} 架构: ${ADDON_ARCHS}"
             grep -qw "x86_64" <<< "$ADDON_ARCHS" || { echo "::error::${addon} 不包含 x86_64"; exit 1; }
           done
 
