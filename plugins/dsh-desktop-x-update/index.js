@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { createInstallerService } from './installer.js'
+
 const REPO_OWNER = 'Mlte0907'
 const REPO_NAME = 'dsh-desktop-x'
-const PLUGIN_VERSION = '0.1.0'
+const PLUGIN_VERSION = '0.2.0'
 const USER_AGENT = `dsh-desktop-x-update/${PLUGIN_VERSION}`
 const CHECK_TTL_MS = 6 * 60 * 60 * 1000
 const ERROR_TTL_MS = 60 * 1000
@@ -14,6 +16,7 @@ const RELEASE_NOTES_LIMIT = 8000
 
 export const STATUS_PATH = '/api/dsh-desktop-x-update/status'
 export const CHECK_PATH = '/api/dsh-desktop-x-update/check'
+export const INSTALL_PATH = '/api/dsh-desktop-x-update/install'
 
 export const inject = ['webServer']
 
@@ -699,7 +702,7 @@ function sendJson(res, statusCode, body, extraHeaders = {}) {
  * The /api routes are registered on DSH's authenticated web server. They only
  * trigger the public GitHub check and never accept a URL or credentials.
  */
-export function createRouteHandlers(service) {
+export function createRouteHandlers(service, installer = null) {
   async function status(req, res) {
     if (req.method !== 'GET') {
       return sendJson(res, 405, { ok: false, error: 'method-not-allowed' }, { Allow: 'GET' })
@@ -730,17 +733,58 @@ export function createRouteHandlers(service) {
     }
   }
 
-  return { status, check }
+  async function install(req, res) {
+    if (!installer) {
+      return sendJson(res, 404, { ok: false, error: 'install-unavailable' })
+    }
+    if (req.method === 'POST') {
+      // A custom request header cannot be sent by a cross-site HTML form, and
+      // it forces an authenticated cookie request through a CORS preflight.
+      if (req.headers?.['x-dsh-update-intent'] !== '1') {
+        return sendJson(res, 403, { ok: false, error: 'install-intent-required' })
+      }
+      try {
+        const installState = await installer.start()
+        sendJson(res, 200, { ok: true, install: installState })
+      } catch (caught) {
+        sendJson(res, 500, {
+          ok: false,
+          error: { code: 'internal', message: caught?.message || String(caught) },
+        })
+      }
+      return
+    }
+    if (req.method === 'GET') {
+      try {
+        const installState = await installer.getState()
+        sendJson(res, 200, { ok: true, install: installState })
+      } catch (caught) {
+        sendJson(res, 500, {
+          ok: false,
+          error: { code: 'internal', message: caught?.message || String(caught) },
+        })
+      }
+      return
+    }
+    return sendJson(res, 405, { ok: false, error: 'method-not-allowed' }, { Allow: 'GET, POST' })
+  }
+
+  return { status, check, install }
 }
 
 export function apply(ctx) {
   const service = createUpdateService()
-  const handlers = createRouteHandlers(service)
+  const installer = createInstallerService({
+    getUpdateState: () => service.snapshot(),
+    logger: ctx.logger,
+  })
+  const handlers = createRouteHandlers(service, installer)
   const disposers = []
 
   for (const [path, handler] of [
     [STATUS_PATH, handlers.status],
     [CHECK_PATH, handlers.check],
+    [INSTALL_PATH, handlers.install],
   ]) {
     try {
       const dispose = ctx.webServer.register({ kind: 'exact', path, handler })
@@ -760,6 +804,7 @@ export function apply(ctx) {
         // The route may already have been released during profile teardown.
       }
     }
+    installer.dispose()
   })
 
   ctx.logger?.info?.(

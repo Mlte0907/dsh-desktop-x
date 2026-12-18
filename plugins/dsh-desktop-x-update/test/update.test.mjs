@@ -6,6 +6,7 @@ import { join } from 'node:path'
 
 import {
   CHECK_PATH,
+  INSTALL_PATH,
   STATUS_PATH,
   apply,
   compareVersions,
@@ -476,7 +477,55 @@ test('route handlers enforce methods and return service snapshots', async () => 
   assert.equal(wrongMethod.body.ok, false)
 })
 
-test('apply registers the two exact routes and releases them on cleanup', (t) => {
+test('install route accepts GET/POST and rejects other methods', async () => {
+  let starts = 0
+  let gets = 0
+  const handlers = createRouteHandlers(
+    {},
+    {
+      async start() {
+        starts += 1
+        return { phase: 'downloading', version: '0.3.0-rc.4', downloadedBytes: 0 }
+      },
+      async getState() {
+        gets += 1
+        return { phase: 'idle' }
+      },
+    },
+  )
+
+  const getRes = fakeRes()
+  await handlers.install({ method: 'GET' }, getRes)
+  assert.equal(getRes.statusCode, 200)
+  assert.equal(getRes.body.ok, true)
+  assert.equal(getRes.body.install.phase, 'idle')
+  assert.equal(gets, 1)
+
+  const blockedRes = fakeRes()
+  await handlers.install({ method: 'POST', headers: {} }, blockedRes)
+  assert.equal(blockedRes.statusCode, 403)
+  assert.equal(blockedRes.body.ok, false)
+  assert.equal(starts, 0)
+
+  const postRes = fakeRes()
+  await handlers.install(
+    { method: 'POST', headers: { 'x-dsh-update-intent': '1' } },
+    postRes,
+  )
+  assert.equal(postRes.statusCode, 200)
+  assert.equal(postRes.body.ok, true)
+  assert.equal(postRes.body.install.phase, 'downloading')
+  assert.equal(starts, 1)
+
+  const wrong = fakeRes()
+  await handlers.install({ method: 'PUT' }, wrong)
+  assert.equal(wrong.statusCode, 405)
+  assert.equal(wrong.body.ok, false)
+  assert.equal(starts, 1)
+  assert.equal(gets, 1)
+})
+
+test('apply registers the three exact routes and releases them on cleanup', (t) => {
   const installDir = tempInstall(t, '0.3.0-rc.3')
   const previous = process.env.DSH_INSTALL_DIR
   process.env.DSH_INSTALL_DIR = installDir
@@ -505,11 +554,11 @@ test('apply registers the two exact routes and releases them on cleanup', (t) =>
   apply(fakeCtx)
   assert.deepEqual(
     routes.map((route) => route.path),
-    [STATUS_PATH, CHECK_PATH],
+    [STATUS_PATH, CHECK_PATH, INSTALL_PATH],
   )
-  assert.equal(routes.length, 2)
+  assert.equal(routes.length, 3)
   assert.equal(cleanups.length, 1)
 
   cleanups[0]()
-  assert.deepEqual(cleanupsRun, [STATUS_PATH, CHECK_PATH])
+  assert.deepEqual(cleanupsRun, [STATUS_PATH, CHECK_PATH, INSTALL_PATH])
 })

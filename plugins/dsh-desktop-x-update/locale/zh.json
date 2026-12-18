@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "桌面更新",
-    "description": "检查 dsh-desktop-x 公开的 GitHub Releases 是否有适用于 macOS Intel (x64) 的新版 DMG，并在 DSH 内显示更新提示。当前版本负责检测、提示和打开更新包链接，不会自动替换正在运行的应用。"
+    "description": "检查 dsh-desktop-x 公开的 GitHub Releases 是否有适用于 macOS Intel (x64) 的新版 DMG，并在 DSH 内一键升级：下载并校验 SHA-256、正常退出 DSH、替换应用并重启。有运行中任务或定时提醒时会先要求确认，选择“退出”继续；也保留手动下载 DMG。"
   }
 }

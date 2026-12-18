@@ -1,8 +1,8 @@
 {
   "name": "dsh-desktop-x-update",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Checks dsh-desktop-x GitHub Releases for a newer macOS Intel DMG and shows an update notice inside DSH.",
+  "description": "Checks dsh-desktop-x GitHub Releases for a newer macOS Intel DMG and installs it from DSH in one click.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -16,6 +16,8 @@
   "files": [
     "index.js",
     "client.js",
+    "installer.js",
+    "helper",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
