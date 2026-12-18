@@ -77,7 +77,17 @@ brew install --cask --no-quarantine Mlte0907/dsh/deepseek-harness
    ```
 
 > [!IMPORTANT]
-> 由于未配置 Apple Developer ID 签名与公证，macOS unsigned 版本**不支持应用内自动更新**，且不包含需公证的 Computer Use 辅助程序；请通过下方命令升级。
+> 由于未配置 Apple Developer ID 签名与公证，macOS unsigned 版本的**内置**自动更新不可用，也不包含需公证的 Computer Use 辅助程序；请通过下方命令升级，或安装下方的实验性更新提示插件。
+
+### 更新提示插件（实验性）
+
+本仓库新增一个不改 DSH 上游的本地插件 [`plugins/dsh-desktop-x-update`](plugins/dsh-desktop-x-update/README.md)。安装到 DSH profile 后：
+
+- 在 **设置 → 桌面更新** 查看当前/最新版本、SHA-256 与发布说明；
+- 有新版 macOS Intel DMG 时在 DSH 右下角显示更新提示，并可打开发布页或下载 DMG；
+- 当前版本**只检测、提示和提供下载链接，不自动替换应用**；下载后仍需按下方命令/方式手动安装。
+
+适用于 macOS Intel (x64) 社区构建和 DSH `^0.3.0-rc.3`。不适用于官方 Apple Silicon（M 系列）版本。
 
 ### macOS 升级与卸载
 
@@ -103,6 +113,7 @@ rm -rf ~/.dsh                            # 可选：清数据（否则保留）
 - `Casks/deepseek-harness.rb` — Homebrew Cask 定义（由 CI 自动更新版本与 SHA-256）
 - `install.sh` — Linux 一键安装脚本
 - `install-macos.sh` — macOS Intel 一键安装脚本
+- `plugins/dsh-desktop-x-update/` — 实验性 DSH 更新提示插件（Host 检测 + Client 设置页/右下角提示，不改上游）
 - `README.md` — 本介绍
 
 ## 许可证

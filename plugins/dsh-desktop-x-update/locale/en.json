@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Desktop update",
+    "description": "Checks the public dsh-desktop-x GitHub Releases feed for a newer macOS Intel (x64) DMG and shows an update notice inside DSH. It detects updates and links to the release, DMG and checksum; it does not replace the app automatically."
+  }
+}
