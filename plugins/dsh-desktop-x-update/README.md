@@ -27,7 +27,7 @@
 1. Host 将 DMG 下载到 `~/Library/Caches/dsh-desktop-x-update/`，验证长度和 SHA-256；重试时若缓存文件仍然匹配会直接复用。没有 SHA-256 的发布不会自动安装。
 2. 校验通过后，Host 把 `helper/install-mac.sh` 和编译好的原生 `dsh-desktop-x-quit`（x86_64）复制到缓存目录，然后以 detached 方式启动助手。Host 只是插件进程，不负责替换应用。
 3. 助手先重新校验 DMG，再调用原生 quit 工具（`NSRunningApplication.terminate()`）向 DSH 主进程发起正常退出请求；之后等待主进程与 Host 退出（主进程 120 秒、Host 30 秒）。
-4. 应用退出后，助手只读挂载 DMG，检查新 app 的版本、bundle identifier 与 x86_64 架构，复制到 `/Applications` 内的临时 staging bundle；把旧 app 改名为备份、把新 app 移入正式路径，清除 `com.apple.quarantine`，再用 `open` 启动；确认新进程启动并持续运行后删除备份。
+4. 应用退出后，助手只读挂载 DMG，检查新 app 的版本、bundle identifier 与 x86_64 架构，复制到 `/Applications` 内的临时 staging bundle；把旧 app 改名为备份、把新 app 移入正式路径，清除 `com.apple.quarantine`，再用干净的用户环境 `open` 启动（会清掉从 Host 继承的 `ELECTRON_RUN_AS_NODE`、`DSH_*` 等环境变量，否则 Electron 会以 Node 模式启动并立刻退出）；确认新进程启动并持续运行后删除备份。
 5. 任何安装阶段失败都会先尝试把旧 app 放回原路径、写入错误结果，再重新打开旧 app；如果回滚也失败，会写入 `rollback-failed`、保留备份并写日志（结果码不会是原始错误），同时尽量用系统通知提醒。结果和阶段会写到 `~/Library/Caches/dsh-desktop-x-update/install-result.env`，日志在 `~/Library/Logs/dsh-desktop-x-update/install.log`。
 
 ## 权限与限制

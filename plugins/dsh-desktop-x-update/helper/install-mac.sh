@@ -110,6 +110,23 @@ wait_for_pid_exit() {
   return 0
 }
 
+open_clean() {
+  # The helper is spawned from DSH's Host process and therefore inherits
+  # Host-only variables such as ELECTRON_RUN_AS_NODE=1. LaunchServices would
+  # pass that environment to the app, causing Electron to run as Node and exit
+  # immediately. Launch the app with a clean user environment instead.
+  local target="$1"
+  local user="${USER:-$(/usr/bin/id -un)}"
+  /usr/bin/env -i \
+    HOME="$HOME" \
+    USER="$user" \
+    LOGNAME="${LOGNAME:-$user}" \
+    PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+    SHELL="${SHELL:-/bin/zsh}" \
+    TMPDIR="${TMPDIR:-/tmp}" \
+    /usr/bin/open "$target"
+}
+
 rollback_app() {
   # The app main process has already exited at this point. Never move the
   # backup into an existing destination: macOS mv would nest it inside the
@@ -165,7 +182,7 @@ fatal() {
       # Persist the error before reopening the old app: the relaunched Host
       # reads this file on startup to show why the update did not complete.
       result_write error "$code" "$message"
-      if /usr/bin/open "$APP_PATH" >/dev/null 2>&1; then
+      if open_clean "$APP_PATH" >/dev/null 2>&1; then
         log "rollback: reopened the previous app bundle"
       else
         log "rollback: could not reopen the previous app bundle"
@@ -309,7 +326,7 @@ NEW_INSTALLED=1
 /usr/bin/xattr -dr com.apple.quarantine "$APP_PATH" >/dev/null 2>&1 || true
 
 log "launching the updated app"
-if ! /usr/bin/open "$APP_PATH" >>"$LOG_PATH" 2>&1; then
+if ! open_clean "$APP_PATH" >>"$LOG_PATH" 2>&1; then
   fatal launch-failed "The updated app could not be opened."
 fi
 

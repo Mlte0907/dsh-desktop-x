@@ -120,6 +120,20 @@ function errorInfo(code, message) {
   return { code: code || 'install-failed', message: message || 'The update install failed.' }
 }
 
+function helperEnvironment(source = process.env) {
+  const env = { ...source }
+  for (const key of Object.keys(env)) {
+    if (
+      key.startsWith('DSH_') ||
+      key.startsWith('ELECTRON_') ||
+      key === 'NODE_OPTIONS'
+    ) {
+      delete env[key]
+    }
+  }
+  return env
+}
+
 /**
  * Download and install one release into the packaged Desktop app.
  * The Host plugin owns this service; it returns immediately from start() and
@@ -465,7 +479,7 @@ export function createInstallerService(options = {}) {
         detached: true,
         stdio: 'ignore',
         cwd: cacheDir,
-        env: { ...process.env },
+        env: helperEnvironment(),
       })
       if (!child || typeof child.pid !== 'number') {
         throw codedError('helper-failed', 'The installer helper could not be started.')

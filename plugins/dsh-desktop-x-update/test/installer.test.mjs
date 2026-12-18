@@ -186,6 +186,12 @@ test('installer downloads, verifies, and spawns the detached helper', async (t) 
   assert.equal(call.args[0], join(layout.cacheDir, 'helper', 'install-mac.sh'))
   assert.equal(call.options.detached, true)
   assert.equal(call.options.stdio, 'ignore')
+  assert.equal(
+    Object.keys(call.options.env).some(
+      (key) => key.startsWith('DSH_') || key.startsWith('ELECTRON_'),
+    ),
+    false,
+  )
   for (const [flag, value] of [
     ['--app', layout.appPath],
     ['--pid', String(process.pid)],
