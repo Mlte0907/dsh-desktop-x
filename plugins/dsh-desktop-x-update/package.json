@@ -1,6 +1,6 @@
 {
   "name": "dsh-desktop-x-update",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Checks dsh-desktop-x GitHub Releases for a newer macOS Intel DMG and installs it from DSH in one click.",
   "type": "module",
@@ -24,7 +24,7 @@
     "README.md"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.3"
+    "dsh": ">=0.3.0-rc.3 <0.5.0-0"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"

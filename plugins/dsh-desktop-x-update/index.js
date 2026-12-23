@@ -5,7 +5,7 @@ import { createInstallerService } from './installer.js'
 
 const REPO_OWNER = 'Mlte0907'
 const REPO_NAME = 'dsh-desktop-x'
-const PLUGIN_VERSION = '0.2.0'
+const PLUGIN_VERSION = '0.2.1'
 const USER_AGENT = `dsh-desktop-x-update/${PLUGIN_VERSION}`
 const CHECK_TTL_MS = 6 * 60 * 60 * 1000
 const ERROR_TTL_MS = 60 * 1000
