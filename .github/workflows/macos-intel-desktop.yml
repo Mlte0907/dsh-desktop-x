@@ -142,7 +142,19 @@ jobs:
           set -euo pipefail
           # 必须先进入含 packageManager 的上游目录再启用 corepack。
           cd "${{ env.SRC_DIR }}"
+          export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--dns-result-order=ipv4first"
           corepack enable
+          for attempt in 1 2 3; do
+            if corepack prepare --activate && pnpm --version; then
+              break
+            fi
+            if [ "${attempt}" -eq 3 ]; then
+              echo "::error::corepack prepare failed after ${attempt} attempts"
+              exit 1
+            fi
+            echo "corepack prepare attempt ${attempt} failed, retrying in 5s..."
+            sleep 5
+          done
           pnpm install --frozen-lockfile
 
       - name: 工具链预检与编译器选择
