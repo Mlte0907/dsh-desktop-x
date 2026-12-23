@@ -36,7 +36,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 180
     steps:
       - name: 检出本仓库（用于发布与更新 Cask）
@@ -93,7 +93,7 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 检查并快速释放 macos-15-intel 磁盘空间
+      - name: 检查并快速释放 macos-15 磁盘空间
         if: steps.state.outputs.skip == 'false'
         timeout-minutes: 5
         run: |
@@ -136,6 +136,17 @@ jobs:
           path: ${{ env.SRC_DIR }}
           fetch-depth: 1
 
+      - name: 检查 Rosetta 2 可用性（供 x64 交叉打包与冒烟）
+        if: steps.state.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "Rosetta 2 未安装，正在安装..."
+            softwareupdate --install-rosetta --agree-to-license
+          fi
+          arch -x86_64 /usr/bin/true
+          echo "Rosetta 2 OK"
+
       - name: 安装 pnpm 与锁定依赖
         if: steps.state.outputs.skip == 'false'
         run: |
@@ -174,43 +185,13 @@ jobs:
           DSH_TYPESCRIPT_COMPILER="$TS_COMPILER" \
             pnpm run package:desktop:mac:x64:unsigned -- --check --build-version "${{ steps.tag.outputs.version }}"
 
-      - name: 放宽构建期 LibreOffice 冒烟超时（仅影响 CI 检查，不改动应用产物）
-        if: steps.state.outputs.skip == 'false'
-        run: |
-          set -euo pipefail
-          cd "${{ env.SRC_DIR }}"
-          node -e "
-            const fs = require('node:fs');
-            const p = 'apps/desktop/scripts/smoke-runtime.ts';
-            let s = fs.readFileSync(p, 'utf8');
-            const oldPatch = \"- id: webserver\\\\n  config:\\\\n    host: 127.0.0.1\\\\n    port: 0\\\\n\";
-            const newPatch = \"- id: webserver\\\\n  config:\\\\n    host: 127.0.0.1\\\\n    port: 0\\\\n- id: office-kit\\\\n  config:\\\\n    timeoutMs: 180000\\\\n\";
-            const oldFetch = 'AbortSignal.timeout(120_000)';
-            const newFetch = 'AbortSignal.timeout(240_000)';
-            if (s.includes(oldPatch)) {
-              s = s.replace(oldPatch, newPatch);
-              console.log('Patched office-kit timeoutMs to 180000ms in smoke-runtime.ts');
-            } else {
-              console.log('::warning::smoke-runtime.ts cordis.patch.yml pattern not found; skipping timeoutMs patch');
-            }
-            const marker = '/desktop-smoke-office/\${extension}';
-            const idx = s.indexOf(marker);
-            if (idx !== -1) {
-              const tail = s.slice(idx);
-              if (tail.includes(oldFetch)) {
-                s = s.slice(0, idx) + tail.replace(oldFetch, newFetch);
-                console.log('Patched /desktop-smoke-office fetch timeout to 240000ms');
-              }
-            }
-            fs.writeFileSync(p, s);
-          "
-
       - name: 构建 macOS Intel (x64) Unsigned DMG
         if: steps.state.outputs.skip == 'false'
         run: |
           set -euo pipefail
           cd "${{ env.SRC_DIR }}"
           DSH_TYPESCRIPT_COMPILER="${{ steps.preflight.outputs.ts_compiler }}" \
+          DSH_GATE_CONCURRENCY=1 \
           DSH_DESKTOP_MACOS_PACK_CONCURRENCY=2 \
             pnpm run package:desktop:mac:x64:unsigned -- --build-version "${{ steps.tag.outputs.version }}"
 
