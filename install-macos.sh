@@ -74,16 +74,19 @@ trap cleanup EXIT
 echo "Downloading ${RESOLVED_TAG}: $(basename "$DMG_URL")..."
 curl -fL --progress-bar -o "$DMG_FILE" "$DMG_URL"
 
-if [ -n "$SHA_URL" ]; then
-  echo "Verifying SHA-256..."
-  EXPECTED_SHA="$(curl -fsSL "$SHA_URL" | awk '{print $1}')"
-  ACTUAL_SHA="$(shasum -a 256 "$DMG_FILE" | awk '{print $1}')"
-  if [ -z "$EXPECTED_SHA" ] || [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
-    echo "Error: SHA-256 mismatch! expected=${EXPECTED_SHA} actual=${ACTUAL_SHA}" >&2
-    exit 1
-  fi
-  echo "SHA-256 verified: ${ACTUAL_SHA}"
+# SHA-256 verification is mandatory: never install an unverified DMG.
+if [ -z "$SHA_URL" ]; then
+  echo "Error: release ${RESOLVED_TAG} has no .sha256 checksum asset; refusing unverified install." >&2
+  exit 1
 fi
+echo "Verifying SHA-256..."
+EXPECTED_SHA="$(curl -fsSL "$SHA_URL" | awk '{print $1}')"
+ACTUAL_SHA="$(shasum -a 256 "$DMG_FILE" | awk '{print $1}')"
+if [ -z "$EXPECTED_SHA" ] || [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+  echo "Error: SHA-256 mismatch! expected=${EXPECTED_SHA} actual=${ACTUAL_SHA}" >&2
+  exit 1
+fi
+echo "SHA-256 verified: ${ACTUAL_SHA}"
 
 echo "Mounting DMG..."
 hdiutil attach -nobrowse -readonly -mountpoint "$MNT_DIR" "$DMG_FILE" >/dev/null

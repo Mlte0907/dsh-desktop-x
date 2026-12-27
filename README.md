@@ -2,7 +2,7 @@
 
 **本仓库不是 DeepSeek Harness 本体，也不改动上游代码**；它是一个**独立自动构建 + 发布仓库**（**不需要任何 `deepseek-harness` fork**），每 4 小时自动检查上游 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)（MIT）的新版 `dsh-v*` tag 并同步构建 **Linux (x64)** 与 **macOS Intel (x64)** 桌面端安装包：
 
-- **Linux (`x64`)**：基于可干净 `git apply` 的补丁 `patches/dsh-linux-desktop-support.patch` 在 `ubuntu-latest` 构建 **AppImage + deb + rpm**，并发布到 Releases 与带 GPG 签名的 GitHub Pages **APT / DNF 软件源**。
+- **Linux (`x64`)**：基于可干净 `git apply` 的补丁 `patches/dsh-linux-desktop-support.patch` 在 `ubuntu-latest` 构建 **AppImage + deb + rpm**，并发布到 Releases、带 GPG 签名的 GitHub Pages **APT 软件源**及未签名的 DNF 软件源。
 - **macOS Intel (`x64`)**：直接在 `macos-15-intel` 上**零补丁**构建上游 `package:desktop:mac:x64:unsigned`，产出 **DMG + SHA-256** 到同一 `dsh-v*` Release，并自动同步 **Homebrew Cask**（`Casks/deepseek-harness.rb`）。
 
 **不做分支**；**不改上游**；**安装包下载者不跑源码编译**；**应用数据统一保存在每用户 `~/.dsh`**。
@@ -87,7 +87,7 @@ brew install --cask --no-quarantine Mlte0907/dsh/deepseek-harness
 - 有新版 macOS Intel DMG 时在 DSH 顶部显示更新提示；点击 **一键升级** 会下载并校验 DMG、正常退出 DSH、替换应用并重启；
 - 不直接覆盖用户配置；如 DSH 有运行中任务或定时提醒，会先使用 DSH 自己的退出确认（请选择“退出”继续）。也保留 **手动下载 DMG** 和 Release 页面链接。
 
-适用于 macOS Intel (x64) 社区构建和 DSH `^0.3.0-rc.3`。需要当前用户对 `/Applications/DeepSeek Harness.app` 有写权限，不弹管理员授权；不适用于官方 Apple Silicon（M 系列）版本。更新包仍是 unsigned/ad-hoc，首次安装仍需按现有方式绕过 Gatekeeper，TCC 权限可能在更新后要求重新授权。详细流程、回滚与限制见插件 README。
+适用于 macOS Intel (x64) 社区构建和 DSH `>=0.3.0-rc.3 <0.5.0-0`。需要当前用户对 `/Applications/DeepSeek Harness.app` 有写权限，不弹管理员授权；不适用于官方 Apple Silicon（M 系列）版本。更新包仍是 unsigned/ad-hoc，首次安装仍需按现有方式绕过 Gatekeeper，TCC 权限可能在更新后要求重新授权。详细流程、回滚与限制见插件 README。
 
 ### macOS 升级与卸载
 

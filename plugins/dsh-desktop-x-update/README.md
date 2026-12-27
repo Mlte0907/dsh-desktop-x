@@ -2,7 +2,7 @@
 
 面向 **macOS Intel (x64) 社区构建** 的 DSH 更新提示与一键升级插件。它只使用 DSH 的插件扩展点，**不修改 DSH 上游源码**；升级时替换的是本机 `/Applications/DeepSeek Harness.app`，不是改代码。
 
-当前插件版本：`0.2.0`。
+当前插件版本：`0.2.1`。
 
 ## 功能
 
@@ -39,7 +39,7 @@
 - 首次安装仍需按现有说明绕过 Gatekeeper；本插件不会改变 app 的签名状态。
 - 更新校验依靠同一次 GitHub Release 的 SHA-256 文件与 HTTPS 分发；没有独立于 GitHub 的代码签名或 Ed25519 更新签名。若 GitHub 仓库或发布流程被攻破，一键升级会安装该发布中的 DMG。请保护好 GitHub 账号与发布权限。
 - 只支持当前 macOS Intel 版本；不适用于 Linux/Windows 或 arm64。
-- 版本要求：`engines.dsh` 为 `^0.3.0-rc.3`。DSH 跨到不兼容的新版本时，需要重新验证插件接口与打包。
+- 版本要求：`engines.dsh` 为 `>=0.3.0-rc.3 <0.5.0-0`。DSH 跨到不兼容的新版本时，需要重新验证插件接口与打包。
 - 当前版本取自 DSH 运行时的 `@deepseek-ai/dsh` 包版本（优先 `DSH_INSTALL_DIR`，缺失时从 Host 启动参数推导）；在这个桌面构建中它与桌面 app 版本一致，后续打包流程需要继续保持两者一致。
 
 ## 网络与隐私

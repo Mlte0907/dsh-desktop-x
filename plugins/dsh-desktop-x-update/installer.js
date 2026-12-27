@@ -22,7 +22,7 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 
-const USER_AGENT = 'dsh-desktop-x-update/0.2.0'
+const USER_AGENT = 'dsh-desktop-x-update/0.2.1'
 const CACHE_NAME = 'dsh-desktop-x-update'
 const ACTIVE_PHASES = new Set([
   'downloading',
