@@ -52,6 +52,9 @@ rm -rf ~/.dsh                            # 可选：清数据（否则保留）
 
 支持 **macOS 11+ (Intel x86_64)**，无 Apple Developer ID 签名（ad-hoc 本地签名）。
 
+> [!NOTE]
+> 当前 Release 的 Mac 包仍是 unsigned（无应用内自动更新）。仓库已准备签名/公证 + VPS 更新源工作流（`.github/workflows/macos-intel-signed-desktop.yml`），需要 Apple Developer 凭据和 VPS 配置，先在分支/手动触发验收；详见 [`docs/macos-signed-auto-update.md`](docs/macos-signed-auto-update.md)。签名版本成为默认前，下方的手动升级方式仍然适用。
+
 ### 方式一：一键安装脚本（无需 Homebrew，推荐）
 
 ```sh
@@ -99,6 +102,10 @@ rm -rf ~/.dsh                            # 可选：清数据（否则保留）
 
 - `.github/workflows/linux-desktop.yml` — Linux x64 自动构建 + Releases + APT/DNF 软件源流水线
 - `.github/workflows/macos-intel-desktop.yml` — macOS Intel (x64) 零补丁自动构建 + 架构校验 + Cask 更新流水线
+- `.github/workflows/macos-intel-signed-desktop.yml` — 签名/公证 macOS Intel 构建、更新源部署（需 Apple/VPS Secrets，手动触发验收中）
+- `docs/macos-signed-auto-update.md` — macOS 签名/公证、VPS 更新源和自动更新验收说明
+- `deploy/nginx/updates.conf.example` — VPS 更新源/强更策略的 nginx 示例
+- `scripts/macos-signed-artifacts.cjs` — 签名产物校验与更新源打包辅助脚本
 - `patches/dsh-linux-desktop-support.patch` — Linux 支持补丁（`git apply` 可干净应用到上游 `dsh-v*` tag）
 - `Casks/deepseek-harness.rb` — Homebrew Cask 定义（由 CI 自动更新版本与 SHA-256）
 - `install.sh` — Linux 一键安装脚本
